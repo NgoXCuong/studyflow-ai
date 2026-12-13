@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sf-bg" x1="8" y1="6" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22604E" />
+      <stop offset="100%" stop-color="#143A2E" />
+    </linearGradient>
+    <linearGradient id="sf-gold" x1="36" y1="10" x2="54" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="100%" stop-color="#E5A93C" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base rounded editorial tile -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#sf-bg)" />
+  <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" stroke="#F8F7F3" stroke-opacity="0.16" stroke-width="1.5" />
+
+  <!-- Open book left page -->
+  <path
+    d="M14 23.5C14 21.8 15.3 20.5 17 20.5H23.5C27.5 20.5 30.8 22.8 32 26V47C30.4 44.5 27.4 43 23.8 43H17C15.3 43 14 41.7 14 40V23.5Z"
+    fill="#F8F7F3"
+  />
+
+  <!-- Open book right page -->
+  <path
+    d="M50 23.5C50 21.8 48.7 20.5 47 20.5H40.5C36.5 20.5 33.2 22.8 32 26V47C33.6 44.5 36.6 43 40.2 43H47C48.7 43 50 41.7 50 40V23.5Z"
+    fill="#EFECE2"
+  />
+
+  <!-- Center spine crease -->
+  <path d="M32 25.5V47" stroke="#1B4D3E" stroke-opacity="0.35" stroke-width="2" stroke-linecap="round" />
+
+  <!-- Flowing S-wave / page reading lines -->
+  <path
+    d="M19 29C22.5 27.6 25.5 28.4 28 30.4"
+    stroke="#1B4D3E"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+  <path
+    d="M19 35.2C22.5 33.8 25.5 34.6 28 36.6"
+    stroke="#1B4D3E"
+    stroke-opacity="0.65"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+  <path
+    d="M36 30.4C38.5 28.4 41.5 27.6 45 29"
+    stroke="#1B4D3E"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+  <path
+    d="M36 36.6C38.5 34.6 41.5 33.8 45 35.2"
+    stroke="#1B4D3E"
+    stroke-opacity="0.65"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+
+  <!-- Warm gold citation bookmark ribbon on right page -->
+  <path
+    d="M41.5 14H46.5V26.5L44 24.4L41.5 26.5V14Z"
+    fill="url(#sf-gold)"
+  />
+
+  <!-- Subtle AI knowledge spark at top-left -->
+  <path
+    d="M21 11.5L22.1 14.4L25 15.5L22.1 16.6L21 19.5L19.9 16.6L17 15.5L19.9 14.4L21 11.5Z"
+    fill="url(#sf-gold)"
+  />
+</svg>

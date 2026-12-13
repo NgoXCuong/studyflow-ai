@@ -1,43 +1,13 @@
 "use client";
 
-import { useEffect } from "react";
-import { toast } from "sonner";
-import { BookOpen, LoaderCircle, RefreshCw } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertCircle, LoaderCircle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export function Feedback({
-  error,
-  message,
-  inlineError = true,
-}: {
-  error?: string;
-  message?: string;
-  inlineError?: boolean;
-}) {
-  useEffect(() => {
-    if (error) toast.error(error, { id: `feedback-error:${error}` });
-    else if (message) toast.success(message, { id: `feedback-success:${message}` });
-  }, [error, message]);
-
-  if (!error || !inlineError) return null;
+export function LoadingState({ label = "Đang tải dữ liệu..." }: { label?: string }) {
   return (
-    <Alert
-      variant="destructive"
-      role="alert"
-    >
-      <AlertDescription className="text-inherit">
-        {error}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-export function LoadingState() {
-  return (
-    <div role="status" className="flex min-h-40 flex-col items-center justify-center gap-3 py-8">
-      <LoaderCircle aria-hidden="true" className="size-8 animate-spin text-primary motion-reduce:animate-none" />
-      <p className="text-sm font-medium text-muted-foreground">Đang tải…</p>
+    <div className="flex items-center justify-center gap-2.5 py-12 text-sm text-ink-2">
+      <LoaderCircle className="size-4 animate-spin text-primary" />
+      <span>{label}</span>
     </div>
   );
 }
@@ -47,15 +17,23 @@ export function ErrorState({
   retry,
 }: {
   message: string;
-  retry: () => void;
+  retry?: () => void;
 }) {
   return (
-    <div className="space-y-4">
-      <Feedback error={message} />
-      <Button variant="outline" onClick={retry}>
-        <RefreshCw />
-        Thử lại
-      </Button>
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm"
+    >
+      <div className="flex items-start gap-2.5 text-destructive">
+        <AlertCircle className="mt-0.5 size-4 shrink-0" />
+        <span>{message}</span>
+      </div>
+      {retry && (
+        <Button variant="outline" size="sm" onClick={retry}>
+          <RefreshCw className="size-3.5" />
+          Thử lại
+        </Button>
+      )}
     </div>
   );
 }
@@ -63,71 +41,23 @@ export function ErrorState({
 export function EmptyState({
   title,
   description,
-  children,
+  action,
 }: {
   title: string;
-  description: string;
-  children?: React.ReactNode;
+  description?: string;
+  action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center rounded-2xl border border-dashed bg-card px-5 py-8 text-center">
-      <span className="mb-5 flex size-14 items-center justify-center rounded-2xl bg-accent text-primary">
-        <BookOpen className="size-6" />
-      </span>
-      <h2 className="text-lg font-semibold">{title}</h2>
-      <p className="mt-2 max-w-md text-sm text-muted-foreground">
-        {description}
-      </p>
-      {children && <div className="mt-6">{children}</div>}
+    <div className="rounded-xl border border-dashed border-border bg-card px-6 py-10 text-center">
+      <h3 className="font-editorial text-lg font-semibold text-foreground">
+        {title}
+      </h3>
+      {description && (
+        <p className="mx-auto mt-1.5 max-w-md text-sm text-ink-2">
+          {description}
+        </p>
+      )}
+      {action && <div className="mt-4 flex justify-center">{action}</div>}
     </div>
-  );
-}
-
-export function SubmitButton({
-  pending,
-  children,
-}: {
-  pending: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <Button type="submit" disabled={pending} className="h-11">
-      {pending && <LoaderCircle className="animate-spin" />}
-      {pending ? "Đang xử lý…" : children}
-    </Button>
-  );
-}
-
-export function Pagination({
-  page,
-  hasNext,
-  onPage,
-}: {
-  page: number;
-  hasNext: boolean;
-  onPage: (page: number) => void;
-}) {
-  if (page === 0 && !hasNext) return null;
-  return (
-    <nav
-      aria-label="Phân trang"
-      className="mt-6 flex flex-wrap items-center justify-end gap-3 text-sm"
-    >
-      <span className="mr-auto text-muted-foreground">Trang {page + 1}</span>
-      <Button
-        variant="outline"
-        disabled={page === 0}
-        onClick={() => onPage(page - 1)}
-      >
-        Trước
-      </Button>
-      <Button
-        variant="outline"
-        disabled={!hasNext}
-        onClick={() => onPage(page + 1)}
-      >
-        Tiếp
-      </Button>
-    </nav>
   );
 }

@@ -1,17 +1,14 @@
 import { Suspense } from "react";
-import { StudyShell } from "@/components/study-shell";
-import { LoadingState } from "@/components/feedback";
+import { AppShell } from "@/components/app-shell";
 
-export default function Layout({ children }: { children: React.ReactNode }) {
+export default function StudyLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
-    <Suspense
-      fallback={
-        <div className="p-8">
-          <LoadingState />
-        </div>
-      }
-    >
-      <StudyShell>{children}</StudyShell>
+    <Suspense fallback={null}>
+      <AppShell>{children}</AppShell>
     </Suspense>
   );
 }

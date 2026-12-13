@@ -1,7 +1,19 @@
 export type ProcessingItem = {
-  document_id: string; owner_id: string; status: string; source_removed: boolean; attempt_count: number;
-  started_at: string | null; finished_at: string | null; lease_expires_at: string | null;
-  error_code: string | null; created_at: string; updated_at: string;
+  document_id: string;
+  document_title?: string | null;
+  original_filename?: string | null;
+  owner_id: string;
+  uploader_name?: string | null;
+  uploader_email?: string | null;
+  status: string;
+  source_removed: boolean;
+  attempt_count: number;
+  started_at: string | null;
+  finished_at: string | null;
+  lease_expires_at: string | null;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
 };
 export type ProcessingOverview = { total: number; counts: Record<string, number>; items: ProcessingItem[] };
 export type UsageItem = {
