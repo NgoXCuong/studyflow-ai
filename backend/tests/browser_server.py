@@ -12,8 +12,7 @@ from app.core.config import get_settings
 
 settings = get_settings()
 settings.allowed_origins = ["http://localhost:3001"]
-settings.embedding_provider = "cohere"
-settings.cohere_api_key = SecretStr("browser-qa-test-only")
+settings.ollama_base_url = "http://127.0.0.1:11434"
 
 from app.main import app  # noqa: E402
 from app.models.auth import User  # noqa: E402

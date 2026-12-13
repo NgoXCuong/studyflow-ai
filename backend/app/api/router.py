@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from app.api.routes import study_materials
 
-from app.api.routes import admin, attempts, auth, classroom_reports, classrooms, courses, documents, health, learning_analysis, operations, overview, processing, qa, quizzes, study_plans, users
+from app.api.routes import admin, attempts, auth, classroom_reports, classrooms, courses, documents, health, learning_analysis, operations, overview, processing, qa, quizzes, shares, study_plans, users
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(study_materials.router)
@@ -27,3 +27,4 @@ api_router.include_router(overview.router)
 api_router.include_router(classroom_reports.router)
 
 api_router.include_router(operations.router)
+api_router.include_router(shares.router)

@@ -13,15 +13,12 @@ logger = logging.getLogger(__name__)
 
 
 def reported_tokens(response: dict) -> int | None:
-    usage = response.get("usage")
-    if not isinstance(usage, dict):
+    if not isinstance(response, dict):
         return None
-    for field in ("tokens", "billed_units"):
-        counts = usage.get(field)
-        if isinstance(counts, dict):
-            values = [counts.get("input_tokens"), counts.get("output_tokens")]
-            if all(type(value) is int and value >= 0 for value in values):
-                return sum(values)
+    prompt_tokens = response.get("prompt_eval_count")
+    output_tokens = response.get("eval_count")
+    if type(prompt_tokens) is int and type(output_tokens) is int and prompt_tokens >= 0 and output_tokens >= 0:
+        return prompt_tokens + output_tokens
     return None
 
 

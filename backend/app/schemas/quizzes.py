@@ -25,7 +25,7 @@ class QuestionInput(BaseModel):
     correct_index: Annotated[StrictInt, Field(ge=0, le=3)]
     explanation: Text
     topic: Title
-    source_ids: list[UUID] = Field(min_length=1, max_length=5)
+    source_ids: list[UUID] = Field(default_factory=list, max_length=5)
 
     @field_validator("choices")
     @classmethod
@@ -33,6 +33,13 @@ class QuestionInput(BaseModel):
         if len({value.casefold() for value in values}) != 4:
             raise ValueError("Các lựa chọn phải khác nhau.")
         return values
+
+
+class ManualQuizInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    questions: list[QuestionInput] = Field(min_length=1, max_length=20)
 
 
 class GeneratedQuiz(BaseModel):

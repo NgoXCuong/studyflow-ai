@@ -20,19 +20,19 @@ from app.services.qa import generate_answer
 class ProviderTests(unittest.TestCase):
     def test_query_embedding_uses_search_query(self):
         def handle(request):
-            self.assertEqual(json.loads(request.content)["input_type"], "search_query")
-            return httpx.Response(200, json={"embeddings": {"float": [[1.0] * 768]}})
-        with patch.object(get_settings(), "embedding_provider", "cohere"), \
-                patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")), \
-                httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            payload = json.loads(request.content)
+            self.assertEqual(payload["model"], get_settings().ollama_embedding_model)
+            self.assertEqual(payload["input"], ["search_query: question"])
+            return httpx.Response(200, json={"embeddings": [[1.0] * 768], "prompt_eval_count": 3})
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             embed_batch(client, ["question"], "", query=True)
 
     def test_generation_rejects_fabricated_sources_and_truncated_answers(self):
         chunk = DocumentChunk(id=uuid4(), content="Nội dung nguồn", page_number=2)
-        for finish, ids in (("COMPLETE", [str(uuid4())]), ("MAX_TOKENS", [str(chunk.id)])):
-            data = {"finish_reason": finish, "message": {"content": [{"type": "text", "text": json.dumps({
+        for done_reason, ids in (("stop", [str(uuid4())]), ("length", [str(chunk.id)])):
+            data = {"done": True, "done_reason": done_reason, "message": {"content": json.dumps({
                 "answer": "Câu trả lời", "source_ids": ids,
-            })}]}}
+            })}}
             with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=data))) as client:
                 with self.assertRaises(HTTPException) as raised:
                     generate_answer(client, "question", [chunk])
@@ -43,9 +43,9 @@ class ProviderTests(unittest.TestCase):
         def handle(request):
             payload = json.loads(request.content)
             self.assertEqual(json.loads(payload["messages"][1]["content"])["sources"][0]["id"], str(chunk.id))
-            return httpx.Response(200, json={"usage": {"tokens": {"input_tokens": 3, "output_tokens": 2}}, "finish_reason": "COMPLETE", "message": {"content": [
-                {"type": "text", "text": json.dumps({"answer": "Có căn cứ", "source_ids": [str(chunk.id)]})},
-            ]}})
+            return httpx.Response(200, json={"prompt_eval_count": 3, "eval_count": 2, "done": True, "done_reason": "stop", "message": {
+                "content": json.dumps({"answer": "Có căn cứ", "source_ids": [str(chunk.id)]}),
+            }})
         with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             usage = {}
             self.assertEqual(generate_answer(client, "question", [chunk], usage=usage), ("Có căn cứ", [str(chunk.id)]))
@@ -55,9 +55,7 @@ class ProviderTests(unittest.TestCase):
 class QATests(test_documents.DocumentTests):
     def ready(self):
         doc = self.upload(self.course()).json()
-        with patch.object(self.settings, "cohere_api_key", SecretStr("test-only")), \
-                patch.object(self.settings, "embedding_provider", "cohere"), \
-                patch("app.services.document_processing.embed_batch", return_value=([[1.] + [0.] * 767], 8)):
+        with patch("app.services.document_processing.embed_batch", return_value=([[1.] + [0.] * 767], 8)):
             process_once(self.engine)
         return doc
 
@@ -67,8 +65,7 @@ class QATests(test_documents.DocumentTests):
             chunk = db.scalar(select(DocumentChunk))
             chunk_id = str(chunk.id)
         url = f"/api/v1/documents/{doc['id']}/ask"
-        with patch.object(self.settings, "cohere_api_key", SecretStr("test-only")), \
-                patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)) as embed, \
+        with patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)) as embed, \
                 patch("app.services.qa.generate_answer", return_value=("Nội dung", [chunk_id])):
             self.assertEqual(self.client("other").post(url, json={"question": "test"}).status_code, 404)
             embed.assert_not_called()
@@ -86,15 +83,14 @@ class QATests(test_documents.DocumentTests):
         self.assertEqual(self.client().post(url, json={"question": "test"}, headers={"Origin": "https://other.invalid"}).status_code, 403)
         doc = self.ready()
         with Session(self.engine) as db, db.begin():
-            db.scalar(select(DocumentChunk)).embedding_model = "gemini-embedding-001"
+            db.scalar(select(DocumentChunk)).embedding_model = "other-embed-model"
         with patch("app.services.qa.embed_batch") as embed:
             self.assertEqual(self.client().post(f"/api/v1/documents/{doc['id']}/ask", json={"question": "test"}).status_code, 409)
             embed.assert_not_called()
 
     def test_insufficient_evidence_returns_no_sources(self):
         doc = self.ready()
-        with patch.object(self.settings, "cohere_api_key", SecretStr("test-only")), \
-                patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
+        with patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
                 patch("app.services.qa.generate_answer", return_value=("", [])):
             result = self.client().post(f"/api/v1/documents/{doc['id']}/ask", json={"question": "unrelated"})
         self.assertEqual(result.status_code, 200)
@@ -115,8 +111,7 @@ class QATests(test_documents.DocumentTests):
         def delete_source(client, question, chunks, history=None, usage=None):
             self.client().delete(f"/api/v1/documents/{doc['id']}")
             return "Nội dung", [str(chunks[0].id)]
-        with patch.object(self.settings, "cohere_api_key", SecretStr("test-only")), \
-                patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
+        with patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
                 patch("app.services.qa.generate_answer", side_effect=delete_source):
             result = self.client().post(f"/api/v1/documents/{doc['id']}/ask", json={"question": "test"})
         self.assertEqual(result.status_code, 404)

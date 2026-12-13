@@ -35,7 +35,7 @@ class OperationsTests(QuizTests):
                 job = DocumentProcessingJob(document_id=doc["id"])
                 db.add(job)
             job.attempt_count = 2
-            job.error_code = "cohere_http_429"
+            job.error_code = "ollama_http_500"
             job.error_message = "private prompt and test-secret"
         client = self.client("admin")
         result = client.get("/api/v1/admin/processing?status=failed").json()
@@ -57,7 +57,7 @@ class OperationsTests(QuizTests):
         doc = self.upload(self.course()).json()
         with Session(self.engine) as db, db.begin():
             for operation, status, tokens, duration in (("qa_generation", "success", 30, 100), ("quiz_generation", "failed", None, 200)):
-                db.add(AIUsageLog(document_id=doc["id"], owner_id=self.ids["student"], provider="cohere", model="test-model",
+                db.add(AIUsageLog(document_id=doc["id"], owner_id=self.ids["student"], provider="ollama", model="test-model",
                     operation=operation, status=status, total_tokens=tokens, duration_ms=duration, input_characters=10, chunk_count=1,
                     created_at=datetime(2040, 1, 1, tzinfo=timezone.utc)))
         client = self.client("admin")
@@ -65,7 +65,7 @@ class OperationsTests(QuizTests):
         self.assertEqual((result["total"], result["success_count"], result["failed_count"], len(result["items"])), (2, 1, 1, 1))
         self.assertEqual((result["recorded_tokens"], result["token_recorded_count"], result["average_duration_ms"]), (30, 1, 150))
         self.assertEqual(result["operations"], {"qa_generation": 1, "quiz_generation": 1})
-        result = client.get("/api/v1/admin/ai-usage?status=failed&provider=cohere&model=test-model").json()
+        result = client.get("/api/v1/admin/ai-usage?status=failed&provider=ollama&model=test-model").json()
         self.assertIsNone(result["recorded_tokens"])
         self.assertEqual(result["token_recorded_count"], 0)
         self.assertEqual(client.get("/api/v1/admin/ai-usage?created_from=2040-01-01T00:00:00Z&created_to=2040-01-02T00:00:00Z").json()["total"], 2)
@@ -77,8 +77,7 @@ class OperationsTests(QuizTests):
 
     def test_qa_and_quiz_call_metadata_persist_on_failure_and_no_content(self):
         doc = self.ready()
-        with patch.object(self.settings, "cohere_api_key", SecretStr("test-only")), \
-                patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
+        with patch("app.services.qa.embed_batch", return_value=([[1.] + [0.] * 767], 4)), \
                 patch("app.services.qa.generate_answer", side_effect=HTTPException(503, "private question secret")):
             response = self.client().post(f"/api/v1/documents/{doc['id']}/ask", json={"question": "private question secret"})
         self.assertEqual(response.status_code, 503, response.text)
@@ -98,9 +97,9 @@ class OperationsTests(QuizTests):
 
 class UsageMetadataTests(unittest.TestCase):
     def test_reported_tokens_validate_types_and_missing_values(self):
-        self.assertEqual(reported_tokens({"usage": {"tokens": {"input_tokens": 10, "output_tokens": 2}}}), 12)
-        self.assertEqual(reported_tokens({"usage": {"billed_units": {"input_tokens": 0, "output_tokens": 0}}}), 0)
-        for value in ({}, {"usage": None}, {"usage": {"tokens": {"input_tokens": True, "output_tokens": 2}}}, {"usage": {"tokens": {"input_tokens": -1, "output_tokens": 2}}}):
+        self.assertEqual(reported_tokens({"prompt_eval_count": 10, "eval_count": 2}), 12)
+        self.assertEqual(reported_tokens({"prompt_eval_count": 0, "eval_count": 0}), 0)
+        for value in ({}, {"prompt_eval_count": 10}, {"prompt_eval_count": True, "eval_count": 2}, {"prompt_eval_count": -1, "eval_count": 2}):
             self.assertIsNone(reported_tokens(value))
 
 

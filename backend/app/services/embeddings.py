@@ -4,6 +4,8 @@ import httpx
 
 from app.core.config import get_settings
 
+TARGET_EMBEDDING_DIM = 768
+
 
 class EmbeddingError(Exception):
     def __init__(self, code: str, message: str):
@@ -11,63 +13,84 @@ class EmbeddingError(Exception):
         self.code = code
 
 
-def require_embedding_key() -> str:
+def require_embedding_config() -> tuple[str, str]:
     settings = get_settings()
-    provider = settings.embedding_provider
-    key = getattr(settings, f"{provider}_api_key").get_secret_value()
-    if not key:
-        raise EmbeddingError(f"{provider}_not_configured", f"Chưa cấu hình {provider.upper()}_API_KEY trên backend.")
-    return key
+    base_url = settings.ollama_base_url.strip().rstrip("/")
+    model = settings.ollama_embedding_model.strip()
+    if not base_url or not model:
+        raise EmbeddingError(
+            "ollama_not_configured",
+            "Chưa cấu hình OLLAMA_BASE_URL hoặc OLLAMA_EMBEDDING_MODEL trên backend.",
+        )
+    return base_url, model
 
 
-def embed_batch(client: httpx.Client, texts: list[str], title: str, *, query: bool = False) -> tuple[list[list[float]], int | None]:
-    settings = get_settings()
-    provider = settings.embedding_provider
-    key = require_embedding_key()
-    if provider == "cohere":
-        url = "https://api.cohere.com/v2/embed"
-        headers = {"Authorization": f"Bearer {key}"}
-        payload = {"model": settings.cohere_embedding_model,
-                   "inputs": [{"content": [{"type": "text", "text": value}]} for value in texts],
-                   "input_type": "search_query" if query else "search_document", "embedding_types": ["float"], "output_dimension": 768}
-    else:
-        model = f"models/{settings.gemini_embedding_model}"
-        url = f"https://generativelanguage.googleapis.com/v1beta/{model}:batchEmbedContents"
-        headers = {"x-goog-api-key": key}
-        payload = {"requests": [{"model": model, "content": {"parts": [{"text": value}]},
-                    "taskType": "RETRIEVAL_QUERY" if query else "RETRIEVAL_DOCUMENT",
-                    **({} if query else {"title": title}), "outputDimensionality": 768} for value in texts]}
+def _format_inputs(model: str, texts: list[str], *, query: bool) -> list[str]:
+    lowered = model.lower()
+    if "nomic-embed" in lowered:
+        prefix = "search_query: " if query else "search_document: "
+        return [f"{prefix}{value}" for value in texts]
+    if "qwen3-embedding" in lowered and query:
+        return [
+            f"Instruct: Retrieve relevant academic passages to answer the question.\nQuery: {value}"
+            for value in texts
+        ]
+    return list(texts)
+
+
+def embed_batch(
+    client: httpx.Client,
+    texts: list[str],
+    title: str,
+    *,
+    query: bool = False,
+) -> tuple[list[list[float]], int | None]:
+    base_url, model = require_embedding_config()
+    payload: dict[str, object] = {
+        "model": model,
+        "input": _format_inputs(model, texts, query=query),
+        "options": {"num_ctx": 2048},
+    }
     try:
-        response = client.post(url, headers=headers, json=payload)
+        response = client.post(f"{base_url}/api/embed", json=payload)
     except httpx.RequestError as exc:
-        raise EmbeddingError(f"{provider}_connection", f"Không kết nối được {provider}. Vui lòng thử xử lý lại sau.") from exc
+        raise EmbeddingError(
+            "ollama_connection",
+            "Không kết nối được Ollama. Vui lòng kiểm tra dịch vụ Ollama và thử lại.",
+        ) from exc
     if response.status_code != 200:
-        raise EmbeddingError(f"{provider}_http_{response.status_code}",
-                             f"{provider} từ chối yêu cầu. Kiểm tra API key, model và hạn mức trước khi thử lại.")
+        raise EmbeddingError(
+            f"ollama_http_{response.status_code}",
+            "Ollama từ chối yêu cầu embedding. Kiểm tra model đã được tải về và cấu hình Ollama.",
+        )
     try:
         data = response.json()
-        embeddings = data["embeddings"]["float"] if provider == "cohere" else data["embeddings"]
+        embeddings = data["embeddings"]
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
             raise ValueError("Unexpected embedding count")
         vectors = []
-        for item in embeddings:
-            values = item if provider == "cohere" else item["values"]
-            if not isinstance(values, list) or len(values) != 768 or any(
-                type(value) not in (int, float) or not math.isfinite(value) for value in values
+        for values in embeddings:
+            if (
+                not isinstance(values, list)
+                or len(values) < TARGET_EMBEDDING_DIM
+                or any(
+                    type(value) not in (int, float) or not math.isfinite(value)
+                    for value in values
+                )
             ):
                 raise ValueError("Invalid embedding values")
-            norm = math.sqrt(sum(value * value for value in values))
+            # Matryoshka truncation (e.g. qwen3-embedding:0.6b 1024 -> 768) + L2 normalization
+            sliced = values[:TARGET_EMBEDDING_DIM]
+            norm = math.sqrt(sum(value * value for value in sliced))
             if not math.isfinite(norm) or norm == 0:
                 raise ValueError("Invalid embedding norm")
-            vectors.append([value / norm for value in values])
-        if provider == "cohere":
-            usage = (data.get("meta") or {}).get("billed_units") or {}
-            tokens = usage.get("input_tokens")
-        else:
-            usage = data.get("usageMetadata") or {}
-            tokens = usage.get("totalTokenCount")
+            vectors.append([value / norm for value in sliced])
+        tokens = data.get("prompt_eval_count")
         if tokens is not None and (type(tokens) is not int or tokens < 0):
             tokens = None
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
-        raise EmbeddingError(f"{provider}_invalid_response", f"{provider} trả về embedding không hợp lệ.") from exc
+        raise EmbeddingError(
+            "ollama_invalid_response",
+            "Ollama trả về embedding không hợp lệ.",
+        ) from exc
     return vectors, tokens

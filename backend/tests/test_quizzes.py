@@ -36,8 +36,7 @@ class GenerationTests(unittest.TestCase):
             def handle(request):
                 calls.append(request)
                 raise exception("private test-secret", request=request)
-            with patch.object(get_settings(), "cohere_api_key", SecretStr("test-secret")), \
-                    httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            with httpx.Client(transport=httpx.MockTransport(handle)) as client:
                 with self.assertRaises(HTTPException) as raised:
                     generate_questions(client, QuizGenerateInput(title="Quiz", question_count=2), [])
                 self.assertEqual(raised.exception.status_code, status)
@@ -50,9 +49,9 @@ class GenerationTests(unittest.TestCase):
         q = question(chunk.id)
         def handle(request):
             payload = json.loads(request.content)
-            self.assertEqual(payload["model"], get_settings().cohere_quiz_model)
-            self.assertEqual(payload["max_tokens"], 1200)
-            schema = payload["response_format"]["schema"]
+            self.assertEqual(payload["model"], get_settings().ollama_quiz_model)
+            self.assertEqual(payload["options"]["num_predict"], 1200)
+            schema = payload["format"]
             self.assertEqual(schema["required"], ["questions"])
             item = schema["properties"]["questions"]["items"]
             self.assertEqual(set(item["required"]), set(q))
@@ -60,9 +59,9 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(item["properties"]["correct_index"]["enum"], [0, 1, 2, 3])
             self.assertEqual(item["properties"]["source_ids"]["items"]["enum"], [str(chunk.id)])
             self.assertEqual(json.loads(payload["messages"][1]["content"])["question_count"], 1)
-            return httpx.Response(200, json={"usage": {"tokens": {"input_tokens": 3, "output_tokens": 4}}, "finish_reason": "COMPLETE", "message": {"content": [
-                {"type": "text", "text": json.dumps({"questions": [q]})}]}})
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")), httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            return httpx.Response(200, json={"prompt_eval_count": 3, "eval_count": 4, "done": True, "done_reason": "stop", "message": {
+                "content": json.dumps({"questions": [q]})}})
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             usage = {}
             self.assertEqual(len(generate_questions(client, data, [chunk], usage=usage).questions), 1)
             self.assertEqual(usage["total_tokens"], 7)
@@ -76,21 +75,19 @@ class GenerationTests(unittest.TestCase):
                 q[field] = original
 
     def test_upstream_failure_and_insufficient_evidence(self):
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-secret")):
-            for status, body, expected in ((429, {"message": "test-secret private"}, 503),
-                    (200, {"finish_reason": "MAX_TOKENS"}, 502),
-                    (200, {"finish_reason": "COMPLETE", "message": {"content": [{"type": "text", "text": '{"questions": []}'}]}}, 422)):
-                with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body))) as client:
-                    with self.assertRaises(HTTPException) as raised:
-                        generate_questions(client, QuizGenerateInput(title="Quiz", question_count=1), [])
-                    self.assertEqual(raised.exception.status_code, expected)
-                    self.assertNotIn("test-secret", str(raised.exception.detail))
+        for status, body, expected in ((429, {"error": "test-secret private"}, 503),
+                (200, {"done": True, "done_reason": "length"}, 502),
+                (200, {"done": True, "done_reason": "stop", "message": {"content": '{"questions": []}'}}, 422)):
+            with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body))) as client:
+                with self.assertRaises(HTTPException) as raised:
+                    generate_questions(client, QuizGenerateInput(title="Quiz", question_count=1), [])
+                self.assertEqual(raised.exception.status_code, expected)
+                self.assertNotIn("test-secret", str(raised.exception.detail))
 
     def test_truncated_response_has_actionable_error(self):
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")), \
-                httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
-                    "finish_reason": "MAX_TOKENS", "message": {"content": [{"type": "text", "text": "private partial"}]},
-                }))) as client:
+        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+            "done": True, "done_reason": "length", "message": {"content": "private partial"},
+        }))) as client:
             with self.assertRaises(HTTPException) as raised:
                 generate_questions(client, QuizGenerateInput(title="Quiz"), [])
             self.assertEqual(raised.exception.status_code, 502)
@@ -101,10 +98,9 @@ class GenerationTests(unittest.TestCase):
         chunk = DocumentChunk(id=uuid4(), page_number=1, content="private-source")
         q = question(chunk.id)
         q["choices"] = ["private-choice"] * 4
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")), \
-                httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
-                    "finish_reason": "COMPLETE", "message": {"content": [{"type": "text", "text": json.dumps({"questions": [q]})}]},
-                }))) as client, self.assertLogs("app.services.quizzes", level="WARNING") as captured:
+        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+            "done": True, "done_reason": "stop", "message": {"content": json.dumps({"questions": [q]})},
+        }))) as client, self.assertLogs("app.services.quizzes", level="WARNING") as captured:
             with self.assertRaises(HTTPException):
                 generate_questions(client, QuizGenerateInput(title="Quiz", question_count=1), [chunk])
         self.assertIn("choices", str(captured.output))
@@ -126,7 +122,7 @@ class QuizTests(QATests):
         doc, quiz, q = self.generate()
         url = f"/api/v1/quizzes/{quiz['id']}"
         self.assertEqual((quiz["status"], quiz["ai_generated"]), ("draft", True))
-        self.assertEqual(quiz["generation_model"], get_settings().cohere_quiz_model)
+        self.assertEqual(quiz["generation_model"], get_settings().ollama_quiz_model)
         self.assertEqual(quiz["questions"][0]["sources"][0]["page_number"], 1)
         self.assertEqual(self.client("other").get(url).status_code, 404)
         self.assertEqual(self.client("admin").get(url).status_code, 403)

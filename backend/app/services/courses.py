@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import exists, select
+from sqlalchemy import exists, select, true
 from sqlalchemy.orm import Session
 
 from app.models.auth import User
@@ -9,6 +9,8 @@ from app.models.courses import Chapter, Classroom, ClassroomMember, Course, Topi
 
 
 def course_access(user: User):
+    if user.role == "admin":
+        return true()
     membership = exists().where(
         Classroom.course_id == Course.id,
         Classroom.deleted_at.is_(None),
@@ -64,7 +66,7 @@ def get_classroom(db: Session, user: User, classroom_id: UUID, *, write: bool = 
         ).with_for_update().execution_options(populate_existing=True))
         if classroom is None:
             raise HTTPException(404, "Không tìm thấy lớp học.")
-    elif course.owner_id != user.id:
+    elif course.owner_id != user.id and user.role != "admin":
         membership = db.get(ClassroomMember, (classroom_id, user.id))
         if user.role != "student" or membership is None or membership.left_at is not None:
             raise HTTPException(404, "Không tìm thấy lớp học.")

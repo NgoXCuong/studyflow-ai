@@ -112,47 +112,44 @@ class MaterialValidationTests(unittest.TestCase):
             ("mindmap", {"nodes": [{"id": "root", "label": "Học tập", "source_ids": [str(chunk.id)]}]}, None),
             ("mindmap", {"nodes": [{"id": "root", "parent_id": "root", "label": "Học tập", "source_ids": [str(chunk.id)]}]}, 502),
         ]
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")):
-            for kind, payload, status in cases:
-                response = {"finish_reason": "COMPLETE", "usage": {"tokens": {"input_tokens": 3, "output_tokens": 2}},
-                    "message": {"content": [{"type": "text", "text": json.dumps(payload)}]}}
-                with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))) as client:
-                    if status:
-                        with self.assertRaises(HTTPException) as raised:
-                            generate_content(client, GenerateInput(kind=kind, title="Test", count=1), [chunk], {})
-                        self.assertEqual(raised.exception.status_code, status)
-                    else:
-                        usage = {}
-                        generate_content(client, GenerateInput(kind=kind, title="Test", count=1), [chunk], usage)
-                        self.assertEqual(usage["total_tokens"], 5)
-                        with self.assertRaises(HTTPException):
-                            generate_content(client, GenerateInput(kind=kind, title="Test", count=2), [chunk], {})
+        for kind, payload, status in cases:
+            response = {"done": True, "done_reason": "stop", "prompt_eval_count": 3, "eval_count": 2,
+                "message": {"content": json.dumps(payload)}}
+            with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))) as client:
+                if status:
+                    with self.assertRaises(HTTPException) as raised:
+                        generate_content(client, GenerateInput(kind=kind, title="Test", count=1), [chunk], {})
+                    self.assertEqual(raised.exception.status_code, status)
+                else:
+                    usage = {}
+                    generate_content(client, GenerateInput(kind=kind, title="Test", count=1), [chunk], usage)
+                    self.assertEqual(usage["total_tokens"], 5)
+                    with self.assertRaises(HTTPException):
+                        generate_content(client, GenerateInput(kind=kind, title="Test", count=2), [chunk], {})
 
     def test_provider_failures_do_not_expose_response_or_secrets(self):
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("private-key")):
-            for status, payload, expected in [(429, {"message": "private-key"}, 429),
-                    (400, {"message": "private-key"}, 502),
-                    (401, {"message": "private-key"}, 503),
-                    (403, {"message": "private-key"}, 503),
-                    (404, {"message": "private-key"}, 502),
-                    (500, {"message": "private-key"}, 503),
-                    (200, {"finish_reason": "MAX_TOKENS"}, 502)]:
-                with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, json=payload))) as client:
-                    with self.assertRaises(HTTPException) as raised:
-                        generate_content(client, GenerateInput(kind="flashcards", title="Deck"), [], {})
-                    self.assertEqual(raised.exception.status_code, expected)
-                    self.assertNotIn("private-key", raised.exception.detail)
+        for status, payload, expected in [(429, {"error": "private-key"}, 429),
+                (400, {"error": "private-key"}, 502),
+                (401, {"error": "private-key"}, 503),
+                (403, {"error": "private-key"}, 503),
+                (404, {"error": "private-key"}, 502),
+                (500, {"error": "private-key"}, 503),
+                (200, {"done": True, "done_reason": "length"}, 502)]:
+            with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, json=payload))) as client:
+                with self.assertRaises(HTTPException) as raised:
+                    generate_content(client, GenerateInput(kind="flashcards", title="Deck"), [], {})
+                self.assertEqual(raised.exception.status_code, expected)
+                self.assertNotIn("private-key", raised.exception.detail)
 
     def test_generation_respects_model_output_limit_for_both_material_kinds(self):
         def handle(request):
             payload = json.loads(request.content)
-            if payload["max_tokens"] > 4000:
-                return httpx.Response(400, json={"message": "max_tokens exceeds model limit"})
+            if payload["options"]["num_predict"] > 4000:
+                return httpx.Response(400, json={"error": "num_predict exceeds model limit"})
             body = {"cards": []} if '"cards"' in payload["messages"][0]["content"] else {"nodes": []}
-            return httpx.Response(200, json={"finish_reason": "COMPLETE", "message": {
-                "content": [{"type": "text", "text": json.dumps(body)}]}})
-        with patch.object(get_settings(), "cohere_api_key", SecretStr("test-only")), \
-                httpx.Client(transport=httpx.MockTransport(handle)) as client:
+            return httpx.Response(200, json={"done": True, "done_reason": "stop", "message": {
+                "content": json.dumps(body)}})
+        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             for kind in ("flashcards", "mindmap"):
                 with self.assertRaises(HTTPException) as raised:
                     generate_content(client, GenerateInput(kind=kind, title="Test"), [], {})
@@ -356,6 +353,6 @@ class MaterialTests(QATests):
             response = self.client().post(base, json=body)
             self.assertEqual(response.status_code, 201, response.text)
             self.assertEqual(response.json()["sources"][0]["chunk_id"], str(source))
-            self.assertEqual(response.json()["generation_model"], self.settings.cohere_quiz_model)
+            self.assertEqual(response.json()["generation_model"], self.settings.ollama_quiz_model)
         self.client().delete(f"/api/v1/documents/{doc['id']}")
         self.assertEqual(self.client().get(f"/api/v1/study-materials/{response.json()['id']}").status_code, 404)

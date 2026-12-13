@@ -26,7 +26,7 @@ from app.models.processing import AIUsageLog, DocumentChunk, DocumentProcessingJ
 from app.services.document_storage import read_file_bytes
 from app.services.document_ocr import ocr_page, open_ocr_engine
 from app.services.documents import get_document, visible_documents
-from app.services.embeddings import EmbeddingError, embed_batch, require_embedding_key
+from app.services.embeddings import EmbeddingError, embed_batch, require_embedding_config
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,11 @@ def retry_processing(db: Session, user: User, document_id: UUID) -> dict:
     return processing_output(db, document)
 
 
+def normalize_document_text(text: str) -> str:
+    text = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"[^\S\n]+(?=\n|$)", "", text).strip()
+
+
 def extract_chunks(content: bytes, *, heartbeat=None) -> tuple[list[dict], int]:
     settings = get_settings()
     try:
@@ -87,7 +92,7 @@ def extract_chunks(content: bytes, *, heartbeat=None) -> tuple[list[dict], int]:
             chunks = []
             ocr_engine = ocr_document = None
             for page_number, page in enumerate(reader.pages, 1):
-                text = re.sub(r"\s+", " ", (page.extract_text() or "").replace("\x00", "")).strip()
+                text = normalize_document_text(page.extract_text() or "")
                 if not text:
                     if heartbeat is not None:
                         heartbeat()
@@ -95,12 +100,12 @@ def extract_chunks(content: bytes, *, heartbeat=None) -> tuple[list[dict], int]:
                         ocr_engine = stack.enter_context(open_ocr_engine())
                         ocr_document = stack.enter_context(pdfium.PdfDocument(content))
                     logger.info("OCR page %s/%s", page_number, len(reader.pages))
-                    text = re.sub(r"\s+", " ", ocr_page(ocr_document, page_number - 1, ocr_engine).replace("\x00", "")).strip()
+                    text = normalize_document_text(ocr_page(ocr_document, page_number - 1, ocr_engine))
                 start = 0
                 while start < len(text):
                     end = min(start + settings.document_chunk_size, len(text))
                     if end < len(text):
-                        boundary = text.rfind(" ", start + settings.document_chunk_size // 2, end)
+                        boundary = max(text.rfind(separator, start + settings.document_chunk_size // 2, end) for separator in (" ", "\n"))
                         if boundary > start + settings.document_chunk_overlap:
                             end = boundary
                     value = text[start:end].strip()
@@ -186,7 +191,7 @@ def finish_job(engine, document_id: UUID, token: UUID, *, chunks=None, page_coun
 
 def process_once(engine=None) -> bool:
     settings = get_settings()
-    require_embedding_key()
+    require_embedding_config()
     engine = engine if engine is not None else get_engine()
     claim = claim_job(engine)
     if claim is None:
@@ -241,7 +246,7 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="Process at most one document and exit.")
     args = parser.parse_args()
     try:
-        require_embedding_key()
+        require_embedding_config()
     except EmbeddingError as exc:
         parser.exit(2, f"{exc}\n")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

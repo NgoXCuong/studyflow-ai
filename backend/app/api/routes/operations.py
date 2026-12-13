@@ -6,6 +6,7 @@ from pydantic import AwareDatetime, StringConstraints
 from sqlalchemy import func, or_, select
 
 from app.api.dependencies import Database, require_roles
+from app.models.auth import User
 from app.models.courses import Classroom, Course
 from app.models.documents import Document
 from app.models.processing import AIUsageLog, DocumentProcessingJob
@@ -20,11 +21,25 @@ def processing(db: Database, status: Literal["queued", "processing", "ready", "f
                document_id: UUID | None = None, owner_id: UUID | None = None, include_removed: bool = False,
                limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
     removed = or_(Document.deleted_at.is_not(None), Course.deleted_at.is_not(None), Classroom.deleted_at.is_not(None))
-    query = select(Document.id.label("document_id"), Document.owner_id, Document.status,
-        removed.label("source_removed"), func.coalesce(DocumentProcessingJob.attempt_count, 0).label("attempt_count"),
-        DocumentProcessingJob.started_at, DocumentProcessingJob.finished_at, DocumentProcessingJob.lease_expires_at,
-        DocumentProcessingJob.error_code, Document.created_at, Document.updated_at,
-    ).join(Course, Course.id == Document.course_id).outerjoin(Classroom, Classroom.id == Document.classroom_id)
+    query = select(
+        Document.id.label("document_id"),
+        Document.title.label("document_title"),
+        Document.original_filename.label("original_filename"),
+        Document.owner_id,
+        User.full_name.label("uploader_name"),
+        User.email.label("uploader_email"),
+        Document.status,
+        removed.label("source_removed"),
+        func.coalesce(DocumentProcessingJob.attempt_count, 0).label("attempt_count"),
+        DocumentProcessingJob.started_at,
+        DocumentProcessingJob.finished_at,
+        DocumentProcessingJob.lease_expires_at,
+        DocumentProcessingJob.error_code,
+        Document.created_at,
+        Document.updated_at,
+    ).join(Course, Course.id == Document.course_id).outerjoin(
+        Classroom, Classroom.id == Document.classroom_id,
+    ).outerjoin(User, User.id == Document.owner_id)
     query = query.outerjoin(DocumentProcessingJob, DocumentProcessingJob.document_id == Document.id)
     if not include_removed:
         query = query.where(~removed)

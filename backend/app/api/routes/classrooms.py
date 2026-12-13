@@ -29,8 +29,11 @@ def list_classrooms(user: CurrentUser, db: Database, course_id: UUID | None = No
     )
     query = select(Classroom).join(Course).where(
         Classroom.deleted_at.is_(None), Course.deleted_at.is_(None),
-        (Course.owner_id == user.id) | (membership & (user.role == "student")),
     )
+    if user.role != "admin":
+        query = query.where(
+            (Course.owner_id == user.id) | (membership & (user.role == "student")),
+        )
     if course_id is not None:
         query = query.where(Classroom.course_id == course_id)
     return db.scalars(query.order_by(Classroom.created_at.desc(), Classroom.id).limit(limit).offset(offset)).all()

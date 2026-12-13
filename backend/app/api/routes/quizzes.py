@@ -9,7 +9,7 @@ from app.models.quizzes import Quiz, QuizQuestion
 from app.models.documents import Document
 from app.models.attempts import QuizAttempt
 from app.models.courses import Classroom, Course
-from app.schemas.quizzes import QuestionInput, QuestionOutput, QuizDetail, QuizGenerateInput, QuizListOutput, QuizOutput, QuizTitleInput
+from app.schemas.quizzes import ManualQuizInput, QuestionInput, QuestionOutput, QuizDetail, QuizGenerateInput, QuizListOutput, QuizOutput, QuizTitleInput
 from app.services.documents import get_document, visible_documents
 from app.services.quizzes import copy_quiz, create_quiz, get_quiz, publish_quiz, update_question, visible_quizzes
 from app.services.courses import get_classroom
@@ -51,6 +51,37 @@ def quiz_library(user: CurrentUser, db: Database,
              dependencies=[Depends(require_same_origin)])
 def generate_quiz(document_id: UUID, data: QuizGenerateInput, user: CurrentUser, db: Database):
     quiz = create_quiz(db, user, document_id, data)
+    return detail(db, quiz)
+
+
+@router.post("/documents/{document_id}/quizzes/manual", response_model=QuizDetail, status_code=201,
+             dependencies=[Depends(require_same_origin)])
+def create_manual_quiz(document_id: UUID, data: ManualQuizInput, user: CurrentUser, db: Database):
+    doc = get_document(db, user, document_id)
+    quiz = Quiz(
+        owner_id=user.id,
+        document_id=doc.id,
+        title=data.title,
+        difficulty=data.difficulty,
+        status="draft",
+        generation_model="manual",
+    )
+    db.add(quiz)
+    db.flush()
+    for idx, q in enumerate(data.questions):
+        db.add(
+            QuizQuestion(
+                quiz_id=quiz.id,
+                position=idx,
+                question=q.question,
+                choices=list(q.choices),
+                correct_index=q.correct_index,
+                explanation=q.explanation,
+                topic=q.topic,
+                sources=[],
+            )
+        )
+    db.flush()
     return detail(db, quiz)
 
 

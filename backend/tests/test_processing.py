@@ -36,6 +36,15 @@ def scanned_pdf():
 
 
 class OCRTests(unittest.TestCase):
+    def test_text_pdf_preserves_paragraphs_lists_and_indentation_content(self):
+        page = Mock()
+        page.extract_text.return_value = "Heading\r\n\r\n1. First item\n2. Second item\nValue: 3.14\x00"
+        reader = Mock(is_encrypted=False, pages=[page])
+        with patch("app.services.document_processing.PdfReader", return_value=reader):
+            chunks, pages = extract_chunks(b"test")
+        self.assertEqual(pages, 1)
+        self.assertEqual(chunks[0]["content"], "Heading\n\n1. First item\n2. Second item\nValue: 3.14")
+
     def test_text_pdf_uses_existing_extraction_without_loading_ocr(self):
         with patch("app.services.document_processing.open_ocr_engine") as engine:
             chunks, pages = extract_chunks(test_documents.pdf_bytes())
@@ -56,7 +65,7 @@ class OCRTests(unittest.TestCase):
             chunks, pages = extract_chunks(output.getvalue(), heartbeat=heartbeat)
         self.assertEqual(pages, 3)
         self.assertEqual([chunk["page_number"] for chunk in chunks], [1, 2, 3])
-        self.assertEqual(chunks[1]["content"], "Kiến thức từ bản scan. Ôn tập.")
+        self.assertEqual(chunks[1]["content"], "Kiến thức từ bản scan.\nÔn tập.")
         self.assertEqual([chunk["position"] for chunk in chunks], [0, 1, 2])
         self.assertEqual(recognize.call_args.args[1], 1)
         engine.assert_called_once()
@@ -124,86 +133,40 @@ class OCRTests(unittest.TestCase):
 
 
 class EmbeddingTests(unittest.TestCase):
-    def setUp(self):
-        provider_patch = patch.object(get_settings(), "embedding_provider", "gemini")
-        provider_patch.start()
-        self.addCleanup(provider_patch.stop)
-        self.key_patch = patch.object(get_settings(), "gemini_api_key", SecretStr("test-key-only"))
-        self.key_patch.start()
-        self.addCleanup(self.key_patch.stop)
-
-    def test_gemini_request_and_normalized_response(self):
+    def test_ollama_request_and_normalized_response(self):
         def handle(request):
-            self.assertEqual(request.headers["x-goog-api-key"], "test-key-only")
-            self.assertNotIn("key=", str(request.url))
+            self.assertEqual(str(request.url), f"{get_settings().ollama_base_url.rstrip('/')}/api/embed")
             payload = json.loads(request.content)
-            entry = payload["requests"][0]
-            self.assertEqual(entry["taskType"], "RETRIEVAL_DOCUMENT")
-            self.assertEqual(entry["outputDimensionality"], 768)
-            self.assertEqual(entry["content"]["parts"][0]["text"], "Nội dung")
-            return httpx.Response(200, json={"embeddings": [{"values": [2.0] * 768}],
-                                             "usageMetadata": {"totalTokenCount": 8}})
+            self.assertEqual(payload["model"], get_settings().ollama_embedding_model)
+            self.assertEqual(payload["input"], ["search_document: Nội dung"])
+            return httpx.Response(200, json={"embeddings": [[2.0] * 768], "prompt_eval_count": 8})
         with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             vectors, tokens = embed_batch(client, ["Nội dung"], "Tài liệu")
         self.assertEqual(tokens, 8)
-        self.assertAlmostEqual(math.sqrt(sum(x*x for x in vectors[0])), 1.0)
+        self.assertAlmostEqual(math.sqrt(sum(x * x for x in vectors[0])), 1.0)
 
-    def test_cohere_request_and_normalized_response(self):
-        def handle(request):
-            self.assertEqual(str(request.url), "https://api.cohere.com/v2/embed")
-            self.assertEqual(request.headers["Authorization"], "Bearer test-cohere-key")
-            payload = json.loads(request.content)
-            self.assertEqual(payload["model"], "embed-v5.0-fast")
-            self.assertEqual(payload["input_type"], "search_document")
-            self.assertEqual(payload["output_dimension"], 768)
-            self.assertEqual(payload["inputs"], [{"content": [{"type": "text", "text": "Nội dung"}]}])
-            return httpx.Response(200, json={"embeddings": {"float": [[2.0] * 768]},
-                                             "meta": {"billed_units": {"input_tokens": 8}}})
-        with patch.object(get_settings(), "embedding_provider", "cohere"), \
-                patch.object(get_settings(), "cohere_api_key", SecretStr("test-cohere-key")), \
-                httpx.Client(transport=httpx.MockTransport(handle)) as client:
-            vectors, tokens = embed_batch(client, ["Nội dung"], "Tài liệu")
-        self.assertEqual(tokens, 8)
-        self.assertAlmostEqual(sum(x*x for x in vectors[0]), 1.0)
-
-    def test_cohere_errors_and_invalid_vectors(self):
-        cases = [(429, {"message": "private test-cohere-key"}, "cohere_http_429"),
-                 (200, {"embeddings": {"float": []}}, "cohere_invalid_response"),
-                 (200, {"embeddings": {"float": [[0] * 768]}}, "cohere_invalid_response"),
-                 (200, {"embeddings": {"float": [[1, 2]]}}, "cohere_invalid_response")]
-        with patch.object(get_settings(), "embedding_provider", "cohere"), \
-                patch.object(get_settings(), "cohere_api_key", SecretStr("test-cohere-key")):
-            for status, payload, code in cases:
-                with self.subTest(code=code, payload=payload), httpx.Client(transport=httpx.MockTransport(
-                        lambda request: httpx.Response(status, json=payload))) as client:
-                    with self.assertRaises(EmbeddingError) as raised:
-                        embed_batch(client, ["text"], "Title")
-                    self.assertEqual(raised.exception.code, code)
-                    self.assertNotIn("private", str(raised.exception))
-                    self.assertNotIn("test-cohere-key", str(raised.exception))
-            with patch.object(get_settings(), "cohere_api_key", SecretStr("")), httpx.Client() as client:
-                with self.assertRaises(EmbeddingError) as raised:
-                    embed_batch(client, ["text"], "Title")
-                self.assertEqual(raised.exception.code, "cohere_not_configured")
-
-    def test_upstream_errors_do_not_expose_key_or_response(self):
-        for status in (400, 403, 429, 500):
+    def test_ollama_errors_and_missing_config(self):
+        for status in (400, 404, 429, 500):
             with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
-                    status, json={"error": {"message": "private content test-key-only"}}))) as client:
+                    status, json={"error": "private content test-secret"}))) as client:
                 with self.assertRaises(EmbeddingError) as raised:
                     embed_batch(client, ["text"], "Title")
-            self.assertEqual(raised.exception.code, f"gemini_http_{status}")
+            self.assertEqual(raised.exception.code, f"ollama_http_{status}")
             self.assertNotIn("private content", str(raised.exception))
-            self.assertNotIn("test-key-only", str(raised.exception))
+            self.assertNotIn("test-secret", str(raised.exception))
+        with patch.object(get_settings(), "ollama_base_url", ""), httpx.Client() as client:
+            with self.assertRaises(EmbeddingError) as raised:
+                embed_batch(client, ["text"], "Title")
+            self.assertEqual(raised.exception.code, "ollama_not_configured")
 
     def test_invalid_vectors_and_response_counts_are_rejected(self):
-        for payload in ({"embeddings": []}, {"embeddings": [{"values": [0] * 768}]},
-                        {"embeddings": [{"values": [1, 2]}]}, {"embeddings": [{"values": ["x"] * 768}]},
-                        {"embeddings": [{"values": [True] * 768}]}, []):
+        for payload in ({"embeddings": []}, {"embeddings": [[0] * 768]},
+                        {"embeddings": [[1, 2]]}, {"embeddings": [["x"] * 768]},
+                        {"embeddings": [[True] * 768]}, []):
             with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))) as client:
                 with self.assertRaises(EmbeddingError) as raised:
                     embed_batch(client, ["text"], "Title")
-            self.assertEqual(raised.exception.code, "gemini_invalid_response")
+            self.assertEqual(raised.exception.code, "ollama_invalid_response")
 
     def test_timeout_is_safe_and_not_retried_silently(self):
         calls = []
@@ -213,7 +176,7 @@ class EmbeddingTests(unittest.TestCase):
         with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             with self.assertRaises(EmbeddingError) as raised:
                 embed_batch(client, ["text"], "Title")
-        self.assertEqual(raised.exception.code, "gemini_connection")
+        self.assertEqual(raised.exception.code, "ollama_connection")
         self.assertEqual(len(calls), 1)
 
     def test_chunking_preserves_page_numbers_and_overlap(self):
@@ -229,15 +192,6 @@ class EmbeddingTests(unittest.TestCase):
 
 
 class ProcessingTests(test_documents.DocumentTests):
-    def setUp(self):
-        super().setUp()
-        provider_patch = patch.object(self.settings, "embedding_provider", "gemini")
-        provider_patch.start()
-        self.addCleanup(provider_patch.stop)
-        key_patch = patch.object(self.settings, "gemini_api_key", SecretStr("test-only-not-a-real-key"))
-        key_patch.start()
-        self.addCleanup(key_patch.stop)
-
     def embed(self, client, texts, title):
         return [[1.0] + [0.0] * 767 for _ in texts], len(texts) * 8
 
@@ -294,16 +248,16 @@ class ProcessingTests(test_documents.DocumentTests):
             self.assertEqual(len(rows[0].embedding), 768)
             self.assertEqual(rows[0].embedding_model, self.settings.embedding_model)
             log = db.scalar(select(AIUsageLog))
-            self.assertEqual((log.provider, log.status, log.total_tokens), ("gemini", "success", 16))
+            self.assertEqual((log.provider, log.status, log.total_tokens), ("ollama", "success", 16))
 
     def test_failure_retry_permissions_and_atomic_replacement(self):
         document = self.upload(self.course()).json()
         url = f"/api/v1/documents/{document['id']}"
         with patch("app.services.document_processing.embed_batch",
-                   side_effect=EmbeddingError("gemini_http_429", "Gemini vượt hạn mức.")):
+                   side_effect=EmbeddingError("ollama_http_500", "Ollama lỗi nội bộ.")):
             self.assertTrue(process_once(self.engine))
         status = self.client().get(url + "/processing").json()
-        self.assertEqual((status["status"], status["error_code"], status["chunk_count"]), ("failed", "gemini_http_429", 0))
+        self.assertEqual((status["status"], status["error_code"], status["chunk_count"]), ("failed", "ollama_http_500", 0))
         self.assertEqual(self.client("other").get(url + "/processing").status_code, 404)
         self.assertEqual(self.client("other").get(url + "/chunks").status_code, 404)
         self.assertEqual(self.client("other").post(url + "/processing/retry").status_code, 403)
@@ -345,7 +299,7 @@ class ProcessingTests(test_documents.DocumentTests):
             self.assertIsNone(claim_job(self.engine))
         self.assertTrue(self.run_worker())
 
-    def test_chunk_limit_checked_before_any_gemini_request(self):
+    def test_chunk_limit_checked_before_any_ollama_request(self):
         document = self.upload(self.course(), content=test_documents.pdf_bytes(pages=2)).json()
         with patch.object(self.settings, "document_max_chunks", 1), \
                 patch("app.services.document_processing.embed_batch") as embed:
@@ -363,7 +317,7 @@ class ProcessingTests(test_documents.DocumentTests):
             nonlocal calls
             calls += 1
             if calls == 2:
-                raise EmbeddingError("gemini_http_429", "Gemini vượt hạn mức.")
+                raise EmbeddingError("ollama_http_500", "Ollama lỗi nội bộ.")
             return self.embed(client, texts, title)
         with patch.object(self.settings, "embedding_batch_size", 1), \
                 patch("app.services.document_processing.embed_batch", side_effect=second_batch_fails):
@@ -373,9 +327,9 @@ class ProcessingTests(test_documents.DocumentTests):
             self.assertEqual(db.scalar(select(func.count()).select_from(DocumentChunk)), 0)
             self.assertEqual(db.scalar(select(func.count()).select_from(AIUsageLog)), 2)
 
-    def test_missing_key_preserves_queue_and_storage_failure_is_retryable(self):
+    def test_missing_config_preserves_queue_and_storage_failure_is_retryable(self):
         document = self.upload(self.course()).json()
-        with patch.object(self.settings, "gemini_api_key", SecretStr("")):
+        with patch.object(self.settings, "ollama_base_url", ""):
             with self.assertRaises(EmbeddingError):
                 process_once(self.engine)
         with Session(self.engine) as db:
@@ -385,7 +339,7 @@ class ProcessingTests(test_documents.DocumentTests):
         with Session(self.engine) as db:
             self.assertEqual(db.get(DocumentProcessingJob, document["id"]).error_code, "storage_error")
 
-    def test_missing_local_pdf_reports_actionable_error_without_gemini_call(self):
+    def test_missing_local_pdf_reports_actionable_error_without_ollama_call(self):
         document = self.upload(self.course()).json()
         with Session(self.engine) as db:
             key = db.get(Document, document["id"]).storage_key
@@ -401,7 +355,7 @@ class ProcessingTests(test_documents.DocumentTests):
             self.assertEqual(job.error_code, "storage_file_missing")
             self.assertIn("PDF", job.error_message)
 
-    def test_deleting_source_during_gemini_call_does_not_publish_chunks(self):
+    def test_deleting_source_during_ollama_call_does_not_publish_chunks(self):
         document = self.upload(self.course()).json()
         def delete_during_request(client, texts, title):
             self.client().delete(f"/api/v1/documents/{document['id']}")

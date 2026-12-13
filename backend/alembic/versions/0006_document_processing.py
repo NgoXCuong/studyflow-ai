@@ -1,4 +1,4 @@
-"""Add durable PDF processing, chunks, vectors and Gemini usage logs."""
+"""Add durable PDF processing, chunks, vectors and AI usage logs."""
 
 from alembic import op
 from pgvector.sqlalchemy import Vector

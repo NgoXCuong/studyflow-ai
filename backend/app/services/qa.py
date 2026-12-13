@@ -20,13 +20,24 @@ NO_EVIDENCE = "Không tìm thấy đủ căn cứ trong tài liệu để trả 
 
 def generate_answer(client: httpx.Client, question: str, chunks: list[DocumentChunk], history: list[dict] | None = None, usage: dict | None = None) -> tuple[str, list[str]]:
     settings = get_settings()
+    base_url = settings.ollama_base_url.strip().rstrip("/")
+    if not base_url or not settings.ollama_chat_model.strip():
+        raise HTTPException(503, "Chưa cấu hình OLLAMA_BASE_URL hoặc OLLAMA_CHAT_MODEL cho dịch vụ trả lời.")
     context = [{"id": str(c.id), "page": c.page_number, "text": c.content} for c in chunks]
     try:
-        response = client.post("https://api.cohere.com/v2/chat", headers={
-            "Authorization": f"Bearer {settings.cohere_api_key.get_secret_value()}",
-        }, json={
-            "model": settings.cohere_chat_model, "temperature": 0, "max_tokens": 1500,
-            "response_format": {"type": "json_object"},
+        response = client.post(f"{base_url}/api/chat", json={
+            "model": settings.ollama_chat_model,
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": 1500},
+            "format": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["answer", "source_ids"],
+                "properties": {
+                    "answer": {"type": "string"},
+                    "source_ids": {"type": "array", "items": {"type": "string"}},
+                },
+            },
             "messages": [
                 {"role": "system", "content": (
                     "Bạn là trợ lý học tập. Chỉ trả lời bằng tiếng Việt dựa trên các đoạn nguồn được cung cấp. "
@@ -38,17 +49,19 @@ def generate_answer(client: httpx.Client, question: str, chunks: list[DocumentCh
             ],
         })
     except httpx.RequestError as exc:
-        raise HTTPException(503, "Không kết nối được dịch vụ trả lời. Vui lòng thử lại sau.") from exc
+        raise HTTPException(503, "Không kết nối được dịch vụ Ollama. Vui lòng kiểm tra Ollama và thử lại sau.") from exc
     if response.status_code != 200:
-        raise HTTPException(503, "Dịch vụ trả lời từ chối yêu cầu. Kiểm tra model, API key và hạn mức Cohere.")
+        raise HTTPException(503, "Ollama từ chối yêu cầu trả lời. Kiểm tra model đã tải về và cấu hình Ollama.")
     try:
         data = response.json()
         if usage is not None:
             usage["total_tokens"] = reported_tokens(data)
-        if data.get("finish_reason", "").upper() != "COMPLETE":
+        if data.get("done") is not True or data.get("done_reason") != "stop":
             raise ValueError("Incomplete answer")
         content = data["message"]["content"]
-        result = json.loads("".join(item["text"] for item in content if item["type"] == "text"))
+        if not isinstance(content, str):
+            raise ValueError("Invalid message content")
+        result = json.loads(content)
         answer, ids = result["answer"], result["source_ids"]
         allowed = {str(c.id) for c in chunks}
         if not isinstance(answer, str) or not isinstance(ids, list) or any(
@@ -72,8 +85,8 @@ def answer_question(db: Session, user: User, document_id: UUID, question: str, *
         raise HTTPException(409, "Model embedding của tài liệu khác cấu hình hiện tại. Cần tạo lại embedding trước khi hỏi đáp.")
     if not models:
         return AnswerOutput(answer=NO_EVIDENCE, insufficient_evidence=True)
-    if not settings.cohere_api_key.get_secret_value():
-        raise HTTPException(503, "Chưa cấu hình COHERE_API_KEY cho dịch vụ trả lời.")
+    if not settings.ollama_base_url.strip() or not settings.ollama_chat_model.strip():
+        raise HTTPException(503, "Chưa cấu hình OLLAMA_BASE_URL hoặc OLLAMA_CHAT_MODEL cho dịch vụ trả lời.")
     with httpx.Client(timeout=settings.rag_timeout_seconds) as client:
         try:
             retrieval_question = "\n".join([turn["question"] for turn in (history or [])] + [question])
@@ -91,7 +104,7 @@ def answer_question(db: Session, user: User, document_id: UUID, question: str, *
             return AnswerOutput(answer=NO_EVIDENCE, insufficient_evidence=True)
         characters = len(question) + sum(len(chunk.content) for chunk in chunks) + sum(
             len(turn["question"]) + len(turn["answer"]) for turn in (history or []))
-        with track_usage(db, user.id, document_id, "cohere", settings.cohere_chat_model,
+        with track_usage(db, user.id, document_id, "ollama", settings.ollama_chat_model,
                          "qa_generation", characters, len(chunks)) as usage:
             answer, ids = generate_answer(client, question, chunks, history=history, usage=usage)
     # Recheck access after the external request (publication or membership may have changed).

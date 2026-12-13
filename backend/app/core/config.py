@@ -43,17 +43,14 @@ class Settings(BaseSettings):
     r2_bucket_name: str = ""
     r2_access_key_id: SecretStr = SecretStr("")
     r2_secret_access_key: SecretStr = SecretStr("")
-    embedding_provider: Literal["cohere", "gemini"] = "cohere"
-    cohere_api_key: SecretStr = SecretStr("")
-    cohere_embedding_model: Literal["embed-v5.0-fast", "embed-v5.0-pro"] = "embed-v5.0-fast"
-    gemini_api_key: SecretStr = SecretStr("")
-    gemini_embedding_model: Literal["gemini-embedding-001"] = "gemini-embedding-001"
-    cohere_chat_model: str = "command-a-03-2025"
-    cohere_quiz_model: str = "command-r7b-12-2024"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_embedding_model: str = "qwen3-embedding:0.6b"
+    ollama_chat_model: str = "qwen2.5:3b"
+    ollama_quiz_model: str = "qwen2.5:3b"
     quiz_context_chunks: int = Field(default=12, ge=1, le=30)
     quiz_timeout_seconds: int = Field(default=180, ge=30, le=600)
     rag_top_k: int = Field(default=5, ge=1, le=10)
-    rag_timeout_seconds: int = Field(default=60, ge=1, le=120)
+    rag_timeout_seconds: int = Field(default=120, ge=1, le=300)
     document_chunk_size: int = Field(default=1500, ge=200, le=6000)
     document_chunk_overlap: int = Field(default=200, ge=0)
     document_max_chunks: int = Field(default=1000, gt=0)
@@ -61,12 +58,16 @@ class Settings(BaseSettings):
     ocr_languages: str = Field(default="vie+eng", pattern=r"^[a-z_]+(?:\+[a-z_]+)*$")
     ocr_timeout_seconds: int = Field(default=60, ge=1, le=120)
     embedding_batch_size: int = Field(default=32, ge=1, le=100)
-    embedding_timeout_seconds: int = Field(default=30, ge=1, le=120)
+    embedding_timeout_seconds: int = Field(default=90, ge=1, le=300)
     processing_lease_seconds: int = Field(default=300, ge=180)
 
     @property
+    def embedding_provider(self) -> str:
+        return "ollama"
+
+    @property
     def embedding_model(self) -> str:
-        return self.cohere_embedding_model if self.embedding_provider == "cohere" else self.gemini_embedding_model
+        return self.ollama_embedding_model
 
     @model_validator(mode="after")
     def validate_chunking(self):
